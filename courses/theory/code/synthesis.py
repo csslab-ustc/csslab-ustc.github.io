@@ -1,132 +1,205 @@
 from typing import List
 import z3
 
-debug = False
+class Config:
+    debug = False
 
+    @staticmethod
+    def debug_print(s):
+        print(s)
+
+######################################################################
 # the first example
 # the sketch:
-# H ::= V O V
-# V ::= x | 0 | 1
-# O ::= + | -
+'''
+H ::= V O V
+V ::= x | 0 | 1
+O ::= + | -
+'''
+
+class H:
+    def __init__(self, solver) -> None:
+        self.solver = solver
+        self.v1 = V(solver)
+        self.o = O(solver)
+        self.v2 = V(solver)
+
+    def gen_cons(self, vars):
+        return self.o.gen_cons(vars)(self.v1.gen_cons(vars), self.v2.gen_cons(vars))
+
+    def to_string(self, vars):
+        s1 = self.v1.to_string(vars)
+        s_o = self.o.to_string(vars)
+        s2 = self.v2.to_string(vars)
+        return f"{s1} {s_o} {s2}"
 
 
-def printit(s):
-    print(s, end="")
+class V:
+    def __init__(self, solver) -> None:
+        self.solver = solver
+        self.selector = z3.FreshInt("x_")
+        solver.add(z3.And(self.selector>=0, self.selector<=2))
 
-sketch = {
-    "H": [lambda model: sketch["V"][model.eval(z3.Int("H_0")).as_long()](model),
-          lambda model: sketch["O"][model.eval(z3.Int("H_1")).as_long()](model),
-          lambda model: sketch["V"][model.eval(z3.Int("H_2")).as_long()](model)],
-    "V": [lambda model: printit("x"),
-          lambda model: printit("0"),
-          lambda model: printit("1")],
-    "O": [lambda model: printit(" + "),
-          lambda model: printit(" - ")]
-}
+    def gen_cons(self, vars):
+        return z3.If(self.selector==0, 
+                  vars["x"],
+                  z3.If(self.selector==1,
+                     0,
+                     1))
 
-def H(x):
-    return O(z3.Int("H_1"),
-             V(z3.Int('H_0'), x),
-             V(z3.Int('H_2'), x))
-
-def O(s_o, x, y):
-    return z3.If(s_o==0, x + y, x - y)
-
-def V(s_v, x):
-    return z3.If(s_v==0, x,
-          z3.If(s_v==1, 0, 1))
+    def to_string(self, vars):
+        v = self.solver.model().eval(self.selector).as_long()
+        match v:
+            case 0: return vars["x"]
+            case 1: return "0"
+            case 2: return "1"
+            case _: raise ValueError()
 
 
+class O:
+    def __init__(self, solver) -> None:
+        self.solver = solver
+        self.selector = z3.FreshInt("x_")
+        solver.add(z3.And(self.selector>=0, self.selector<=1))
+
+    def gen_cons(self, vars):
+        return lambda x, y: z3.If(self.selector==0,
+                     x + y,
+                     x - y)
+    
+    def to_string(self, vars):
+        v = self.solver.model().eval(self.selector).as_long()
+        match v:
+            case 0: return "+"
+            case 1: return "-"
+            case _: raise ValueError()
+    
+# IO spec
+solver = z3.Solver()
+tree = H(solver)
+io_spec = z3.And([tree.gen_cons({"x": 0}) == 1,
+                    tree.gen_cons({"x": 1}) == 1,
+                    tree.gen_cons({"x": 2}) == 0
+                    ])
+solver.add(io_spec)
+res = solver.check()
+if res == z3.sat:
+    print("sat")
+    print(tree.to_string({"x": "x"}))
+else:
+    print("unsat")
+
+# functional spec
+solver = z3.Solver()
+tree = H(solver)
+logic_spec = z3.And([z3.ForAll(z3.Int("x"), 
+                               tree.gen_cons({"x": z3.Int("x")}) == z3.Int("x")+1)])
+solver.add(logic_spec)
+res = solver.check()
+if res == z3.sat:
+    print("sat")
+    print(tree.to_string({"x": "x"}))
+else:
+    print("unsat")
+
+######################################################################
 # the second example
 # the sketch:
-# H ::= V O V
-# V ::= x | y | True | False
-# O ::= and | or
+'''
+E ::= n | x | E + E | E - E | E * E
+'''
 
-sketch2 = {
-    "H": [lambda model: sketch2["V"][model.eval(z3.Int("H_0")).as_long()](model),
-          lambda model: sketch2["O"][model.eval(z3.Int("H_1")).as_long()](model),
-          lambda model: sketch2["V"][model.eval(z3.Int("H_2")).as_long()](model)],
-    "V": [lambda model: printit("x"),
-          lambda model: printit("y"),
-          lambda model: printit("1"),
-          lambda model: printit("0")],
-    "O": [lambda model: printit(" & "),
-          lambda model: printit(" | ")]
-}
+class E:
+    def __init__(self, solver, depth=3) -> None:
+        self.solver = solver
+        self.depth = depth
+        self.selector = z3.FreshInt("x_")
+
+        if depth < 0:
+            raise ValueError()
+
+        self.n = z3.FreshInt("n_")
+        # to control the search space
+        solver.add(z3.And(self.n>=-100, self.n<=100))
+
+        if depth == 0:
+            solver.add(z3.And(self.selector>=0, 
+                                      self.selector<=1))
+            return
+        
+        solver.add(z3.And(self.selector>=0, 
+                        self.selector<=4))
+        self.left = E(solver, depth - 1)
+        self.right = E(solver, depth - 1)
+
+    def gen_cons(self, vars):
+        if self.depth == 0:
+            return z3.If(self.selector == 0, 
+                         self.n,
+                         vars["x"])
+        return z3.If(self.selector == 0,
+                     self.n,
+                     z3.If(self.selector == 1,
+                           vars["x"],
+                           z3.If(self.selector == 2,
+                                 self.left.gen_cons(vars) + self.right.gen_cons(vars),
+                                 z3.If(self.selector == 3,
+                                       self.left.gen_cons(vars) - self.right.gen_cons(vars),
+                                       self.left.gen_cons(vars) * self.right.gen_cons(vars)))))
+
+    def to_string(self, vars):
+        v = self.solver.model().eval(self.selector).as_long()
+        match v:
+            case 0: 
+                n = self.solver.model().eval(self.n).as_long()
+                return str(n)
+            case 1: return vars["x"]
+            case 2:
+                left_str = self.left.to_string(vars)
+                right_str = self.right.to_string(vars)
+                return f"{left_str} + {right_str}"
+            case 3:
+                left_str = self.left.to_string(vars)
+                right_str = self.right.to_string(vars)
+                return f"{left_str} - {right_str}"
+            case 4:
+                left_str = self.left.to_string(vars)
+                right_str = self.right.to_string(vars)
+                return f"({left_str}) * ({right_str})"
+            case _: raise ValueError()
+
+# IO spec
+Config.debug_print("expression:")
+solver = z3.Solver()
+tree = E(solver)
+io_spec = z3.And([tree.gen_cons({"x": 0}) == 1,
+                    tree.gen_cons({"x": 1}) == 2,
+                    tree.gen_cons({"x": 2}) == 3
+                    ])
+solver.add(io_spec)
+res = solver.check()
+if res == z3.sat:
+    print("sat")
+    code = tree.to_string({"x": "x"})
+    # testing by predicting
+    print(f"code = {code}")
+    eval("print((lambda x:"+code+")(99))")
+else:
+    print("unsat")
+
+# functional spec
+solver = z3.Solver()
+tree = E(solver)
+logic_spec = z3.And([z3.ForAll(z3.Int("x"), 
+                               tree.gen_cons({"x": z3.Int("x")}) == z3.Int("x")+1)])
+solver.add(logic_spec)
+res = solver.check()
+if res == z3.sat:
+    print("sat")
+    print(tree.to_string({"x": "x"}))
+else:
+    print("unsat")
 
 
-def H2(x, y):
-    return O2(z3.Int("H_1"),
-             V2(z3.Int('H_0'), x, y),
-             V2(z3.Int('H_2'), x, y))
-
-def O2(s_o, x, y):
-    return z3.If(s_o==0, x & y, x | y)
-
-def V2(s_v, x, y):
-    return z3.If(s_v==0, x,
-                 z3.If(s_v==1, y,
-                    z3.If(s_v==2, z3.BitVecVal(0, 32),
-                          z3.BitVecVal(1, 32))))
-
-
-
-def print_fun(sketch, start, model, f, args):
-    print("the synthesized function:")
-    printit(f"def {f}(")
-    print(*args, sep=", ", end="):\n")
-    printit("    return ")
-    rights = sketch[start]
-    for f in rights:
-        f(model)
-    print("")
-
-
-def solve(sketch, start, spec, f, args):
-    solver = z3.Solver()
-    solver.add(spec)
-    res = solver.check()
-    if res == z3.sat:
-        if debug:
-            print("sat")
-        model = solver.model()
-        if debug:
-            print(model)
-        print_fun(sketch, start, model, f, args)
-    else:
-        print("unsat")
-
-
-if __name__ == "__main__":
-    # example 1
-    io_spec = z3.And([H(0) == 1,
-                    H(1)==1,
-                    H(2)==0])
-    if debug:
-        print(io_spec)
-    solve(sketch, "H", io_spec, "f", ["x"])
-
-    io_spec = z3.And([H(0) == 0,
-                    H(1)==2,
-                    H(2)==4])
-    if debug:
-        print(io_spec)
-    solve(sketch, "H", io_spec, "f", ["x"])
-
-    logic_spec = z3.And([z3.ForAll(z3.Int("x"), H(z3.Int("x"))== z3.Int("x")+1)])
-    if debug:
-        print(logic_spec)
-    solve(sketch, "H", logic_spec, "f", ["x"])
-
-    # example 2
-    zero = z3.BitVecVal(0, 32)
-    one = z3.BitVecVal(1, 32)
-    io_spec = z3.And([H2(zero, zero) == zero,
-                        H2(zero, one)== one,
-                        H2(one, zero)== one])
-    if debug:
-        print(io_spec)
-    solve(sketch2, "H", io_spec, "f", ["x", "y"])
 
 
