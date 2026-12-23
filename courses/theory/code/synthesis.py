@@ -1,4 +1,4 @@
-from typing import List
+from typing import Any, Callable, List, Tuple
 import z3
 
 class Config:
@@ -18,7 +18,7 @@ O ::= + | -
 '''
 
 class H:
-    def __init__(self, solver) -> None:
+    def __init__(self, solver, depth=3) -> None:
         self.solver = solver
         self.v1 = V(solver)
         self.o = O(solver)
@@ -120,7 +120,7 @@ class E:
 
         self.n = z3.FreshInt("n_")
         # to control the search space
-        solver.add(z3.And(self.n>=-100, self.n<=100))
+        solver.add(z3.And(self.n>=0, self.n<=100))
 
         if depth == 0:
             solver.add(z3.And(self.selector>=0, 
@@ -168,37 +168,100 @@ class E:
                 return f"({left_str}) * ({right_str})"
             case _: raise ValueError()
 
-# IO spec
-Config.debug_print("expression:")
-solver = z3.Solver()
-tree = E(solver)
-io_spec = z3.And([tree.gen_cons({"x": 0}) == 1,
-                    tree.gen_cons({"x": 1}) == 2,
-                    tree.gen_cons({"x": 2}) == 3
-                    ])
-solver.add(io_spec)
-res = solver.check()
-if res == z3.sat:
-    print("sat")
-    code = tree.to_string({"x": "x"})
-    # testing by predicting
-    print(f"code = {code}")
-    eval("print((lambda x:"+code+")(99))")
-else:
-    print("unsat")
 
-# functional spec
-solver = z3.Solver()
-tree = E(solver)
-logic_spec = z3.And([z3.ForAll(z3.Int("x"), 
-                               tree.gen_cons({"x": z3.Int("x")}) == z3.Int("x")+1)])
-solver.add(logic_spec)
-res = solver.check()
-if res == z3.sat:
-    print("sat")
-    print(tree.to_string({"x": "x"}))
-else:
-    print("unsat")
+class Synthesize:
+    
+    def from_examples(self, 
+                      max_depth: int,
+                                grammar: Any,
+                                arg_names: List[str],
+                                io_specs: List[Tuple[List[int], int]]):
+        for depth in range(max_depth+1):
+            # IO spec
+            solver = z3.Solver()
+            tree = grammar(solver, depth)
+            io_spec = []
+            for each_io in io_specs:
+                inputs, output = each_io
+                the_dict = {}
+                for i in range(len(arg_names)):
+                    the_dict[arg_names[i]] = inputs[i]
+                io_spec.append(tree.gen_cons(the_dict) == output)
+            # print(io_spec)               
+            solver.add(z3.And(io_spec))
+            res = solver.check()
+            if res == z3.sat:
+                print("sat")
+                code = tree.to_string({"x": "x"})
+                # testing by predicting
+                print(f"code:\ndef f(x):\n\treturn {code}")
+                sample_input = 99
+                sample_call = (f"(lambda x: {code})({sample_input})")
+                the_result = eval(sample_call)
+                print(f"f({sample_input}) = {the_result}")
+                return
+            else:
+                # print("unsat")
+                pass
+        raise ValueError(f"max step reached: {max_depth}")
+
+    # functional spec
+    def from_spec(self,
+                  max_depth,
+                  grammar,
+                  args: List[str],
+                  vars,
+                  cons):
+        for depth in range(max_depth+1):
+            solver = z3.Solver()
+            tree = grammar(solver, depth)
+            the_dict = {}
+            for i in range(len(args)):
+                the_dict[args[i]] = vars[i]
+            spec = z3.And([z3.ForAll(vars, 
+                                        tree.gen_cons(the_dict) == cons)])
+            solver.add(spec)
+            res = solver.check()
+            if res == z3.sat:
+                print("sat")
+                code = tree.to_string({"x": "x"})
+                # testing by predicting
+                print(f"code:\ndef f(x):\n\treturn {code}")
+                sample_input = 99
+                sample_call = (f"(lambda x: {code})({sample_input})")
+                the_result = eval(sample_call)
+                print(f"f({sample_input}) = {the_result}")
+                return
+            else:
+                pass
+        
+        raise ValueError(f"reach {max_depth}")
+
+
+
+if __name__ == "__main__":
+
+    Synthesize().from_examples(3,
+                         E,
+                         ["x"],
+                         [([0], 1),
+                          ([1], 2),
+                          ([2], 3)])
+
+    Synthesize().from_examples(3,
+                         E,
+                         ["x"],
+                         [([0], 1),
+                          ([1], 4),
+                          ([2], 9),
+                          ([3], 16)])
+
+    Synthesize().from_spec(3,
+                         E,
+                         ["x"],
+                         [z3.Int("x")],
+                         z3.Int("x")+1)
+
 
 
 
